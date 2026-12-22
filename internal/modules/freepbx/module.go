@@ -14,7 +14,8 @@ import (
 )
 
 type Module struct {
-	h *Handler
+	h       *Handler
+	timeout time.Duration
 }
 
 // New инициализирует модуль FreePBX из переменных окружения.
@@ -32,7 +33,7 @@ func New(loc *time.Location) *Module {
 		transport, err := newHTTPTransport(cfg)
 		if err != nil {
 			slog.Error("Не удалось инициализировать TLS-транспорт FreePBX — модуль будет недоступен", "error", err)
-			return &Module{h: NewHandler(cfg, nil, nil)}
+			return &Module{h: NewHandler(cfg, nil, nil), timeout: cfg.RequestTimeout}
 		}
 
 		if cfg.cdrConfigured() {
@@ -52,19 +53,25 @@ func New(loc *time.Location) *Module {
 	}
 
 	return &Module{
-		h: NewHandler(cfg, store, audio),
+		h:       NewHandler(cfg, store, audio),
+		timeout: cfg.RequestTimeout,
 	}
 }
 
 // NewWithDeps создаёт модуль с подменёнными зависимостями (для тестов).
 func NewWithDeps(cfg Config, store *DayStore, audio AudioDownloader) *Module {
 	return &Module{
-		h: NewHandler(cfg, store, audio),
+		h:       NewHandler(cfg, store, audio),
+		timeout: cfg.RequestTimeout,
 	}
 }
 
 func (m *Module) Name() string {
 	return "freepbx"
+}
+
+func (m *Module) RequestTimeout() time.Duration {
+	return m.timeout
 }
 
 func (m *Module) Mount(r chi.Router) {
