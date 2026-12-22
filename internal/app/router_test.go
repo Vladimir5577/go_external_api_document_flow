@@ -17,7 +17,11 @@ import (
 	"time"
 
 	"go_external_api_document_flow/internal/config"
+	"go_external_api_document_flow/internal/middleware"
+	"go_external_api_document_flow/internal/modules"
+	"go_external_api_document_flow/internal/modules/buh"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -472,4 +476,98 @@ func TestVoicemailProxy(t *testing.T) {
 			t.Errorf("статус = %d, ожидался 502", resp.StatusCode)
 		}
 	})
+}
+
+type stubDefaultModule struct {
+	gotRemaining *time.Duration
+}
+
+func (m stubDefaultModule) Name() string { return "stub-default" }
+
+func (m stubDefaultModule) Mount(r chi.Router) {
+	r.Get("/spa/api/external-api/stub-default", func(w http.ResponseWriter, r *http.Request) {
+		if dl, ok := r.Context().Deadline(); ok {
+			*m.gotRemaining = time.Until(dl)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
+type stubSlowModule struct {
+	timeout      time.Duration
+	sleep        time.Duration
+	gotRemaining *time.Duration
+}
+
+func (m stubSlowModule) Name() string                  { return "stub-slow" }
+func (m stubSlowModule) RequestTimeout() time.Duration { return m.timeout }
+
+func (m stubSlowModule) Mount(r chi.Router) {
+	r.Get("/spa/api/external-api/stub-slow", func(w http.ResponseWriter, r *http.Request) {
+		if dl, ok := r.Context().Deadline(); ok {
+			*m.gotRemaining = time.Until(dl)
+		}
+		if m.sleep > 0 {
+			time.Sleep(m.sleep)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+}
+
+func TestPerModuleTimeout(t *testing.T) {
+	if got := buh.New(config.BuhConfig{}).RequestTimeout(); got != 120*time.Second {
+		t.Fatalf("buh default RequestTimeout = %v, want 120s", got)
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "public.pem")
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	authMw, err := middleware.NewAuthMiddleware(keyPath)
+	if err != nil {
+		t.Fatalf("authMw: %v", err)
+	}
+
+	var defaultRem, slowRem time.Duration
+	router := setupRouter([]modules.Module{
+		stubDefaultModule{gotRemaining: &defaultRem},
+		stubSlowModule{timeout: 120 * time.Second, sleep: 100 * time.Millisecond, gotRemaining: &slowRem},
+	}, authMw)
+
+	// Ставим короткий WriteTimeout на сервере (50ms), чтобы убедиться,
+	// что extendWriteDeadline реально продлевает дедлайн записи поверх RequestLogger.
+	srv := httptest.NewUnstartedServer(router)
+	srv.Config.WriteTimeout = 50 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	bearer := token(t, key, "ROLE_ADMIN")
+
+	respDef := request(t, srv, http.MethodGet, "/spa/api/external-api/stub-default", bearer, "")
+	respDef.Body.Close()
+	if respDef.StatusCode != http.StatusOK {
+		t.Fatalf("default status = %d, want 200", respDef.StatusCode)
+	}
+	if defaultRem < 55*time.Second || defaultRem > 61*time.Second {
+		t.Fatalf("default module deadline remaining = %v, want ~60s", defaultRem)
+	}
+
+	respSlow := request(t, srv, http.MethodGet, "/spa/api/external-api/stub-slow", bearer, "")
+	bodySlow, _ := io.ReadAll(respSlow.Body)
+	respSlow.Body.Close()
+	if respSlow.StatusCode != http.StatusOK || string(bodySlow) != "ok" {
+		t.Fatalf("slow status=%d body=%q, want 200 ok", respSlow.StatusCode, string(bodySlow))
+	}
+	if slowRem < 115*time.Second || slowRem > 121*time.Second {
+		t.Fatalf("slow module deadline remaining = %v, want ~120s", slowRem)
+	}
 }

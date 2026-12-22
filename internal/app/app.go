@@ -15,6 +15,7 @@ import (
 	"go_external_api_document_flow/internal/dto"
 	"go_external_api_document_flow/internal/middleware"
 	"go_external_api_document_flow/internal/modules"
+	"go_external_api_document_flow/internal/modules/buh"
 	"go_external_api_document_flow/internal/modules/citizenappeals"
 	"go_external_api_document_flow/internal/modules/contractapplications"
 	"go_external_api_document_flow/internal/modules/vacancies"
@@ -52,13 +53,14 @@ func NewApp(cfg *config.Config) (*App, error) {
 	}
 
 	return &App{
-		router: setupRouter(buildModules(deps), authMw),
+		router: setupRouter(buildModules(deps, cfg), authMw),
 		cfg:    cfg,
 	}, nil
 }
 
-func buildModules(deps modules.Deps) []modules.Module {
+func buildModules(deps modules.Deps, cfg *config.Config) []modules.Module {
 	return []modules.Module{
+		buh.New(cfg.Buh),
 		citizenappeals.New(deps),
 		contractapplications.New(deps),
 		vacancies.New(deps),

@@ -13,6 +13,7 @@ type Config struct {
 	App     AppConfig
 	Auth    AuthConfig
 	DonSnab DonSnabConfig
+	Buh     BuhConfig
 	PDF     PDFConfig
 }
 
@@ -31,6 +32,14 @@ type DonSnabConfig struct {
 	APIURL  string
 	APIKey  string
 	Timeout time.Duration
+}
+
+// BuhConfig configures the 1C accounting (BUH) HTTP Basic upstream client.
+type BuhConfig struct {
+	APIURL   string
+	User     string
+	Password string
+	Timeout  time.Duration
 }
 
 // PDFConfig configures the shared renderer dependency.
@@ -65,6 +74,12 @@ func Load() *Config {
 			APIURL:  GetEnv("DON_SNAB_API_URL", ""),
 			APIKey:  GetEnv("DON_SNAB_API_KEY", ""),
 			Timeout: time.Duration(GetEnvAsInt("UPSTREAM_TIMEOUT_SECONDS", 30)) * time.Second,
+		},
+		Buh: BuhConfig{
+			APIURL:   GetEnv("BUH_API_URL", ""),
+			User:     GetEnv("BUH_API_USER", ""),
+			Password: GetEnv("BUH_API_PASSWORD", ""),
+			Timeout:  time.Duration(GetEnvAsInt("BUH_TIMEOUT_SECONDS", 120)) * time.Second,
 		},
 		PDF: PDFConfig{
 			FontRegularPath: GetEnv("PDF_FONT_REGULAR", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),

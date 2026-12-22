@@ -1,2 +1,17 @@
-.env
 main
+build.bat
+main.exe
+
+# Environment files
+.env
+.env.local
+
+# IDE and OS specific files
+.idea/
+.vscode/
+.claude/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
