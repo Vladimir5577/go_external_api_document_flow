@@ -16,8 +16,9 @@ func setupRouter(apiModules []modules.Module, authMw *middleware.AuthMiddleware)
 
 	r.Use(middleware.RequestLogger())
 	r.Use(chiMiddleware.Recoverer)
-	// 60 секунд, а не 15 как в канбане: сюда попадает стриминг вложений и резюме.
-	r.Use(chiMiddleware.Timeout(60 * time.Second))
+	// 120 секунд (синхронно с proxy_read_timeout в nginx): сюда попадает стриминг
+	// вложений, сборка PDF и холодная выгрузка месячного отчёта CDR из FreePBX.
+	r.Use(chiMiddleware.Timeout(120 * time.Second))
 
 	// public API group
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {

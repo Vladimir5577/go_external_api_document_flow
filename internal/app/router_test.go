@@ -473,3 +473,59 @@ func TestVoicemailProxy(t *testing.T) {
 		}
 	})
 }
+
+func TestRouterFreePBXAccessAndUnconfigured(t *testing.T) {
+	var calls []upstreamCall
+	donsnab := newStubUpstream(t, &calls)
+	defer donsnab.Close()
+
+	t.Setenv("FREEPBX_BASE_URL", "")
+	t.Setenv("FREEPBX_CLIENT_ID", "")
+	t.Setenv("FREEPBX_CLIENT_SECRET", "")
+	t.Setenv("FREEPBX_UCP_PASSWORD", "")
+
+	server, key := newTestApp(t, donsnab.URL)
+
+	t.Run("без токена — 401", func(t *testing.T) {
+		resp := request(t, server, http.MethodGet, "/spa/api/external-api/freepbx/departments", "", "")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("статус = %d, ожидался 401", resp.StatusCode)
+		}
+	})
+
+	t.Run("чужая роль — 403", func(t *testing.T) {
+		for _, role := range []string{"ROLE_USER", "ROLE_HR"} {
+			resp := request(t, server, http.MethodGet, "/spa/api/external-api/freepbx/departments", token(t, key, role), "")
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Errorf("роль %s: статус = %d, ожидался 403", role, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("ROLE_CITIZEN_APPEAL, ROLE_ANALYTIC, ROLE_ADMIN имеют доступ", func(t *testing.T) {
+		for _, role := range []string{"ROLE_CITIZEN_APPEAL", "ROLE_ANALYTIC", "ROLE_ADMIN"} {
+			resp := request(t, server, http.MethodGet, "/spa/api/external-api/freepbx/departments", token(t, key, role), "")
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("роль %s: статус = %d, ожидался 200", role, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("без настроек FREEPBX_* отчёт, распечатка и аудио отвечают 503", func(t *testing.T) {
+		bearer := token(t, key, "ROLE_CITIZEN_APPEAL")
+		for _, path := range []string{
+			"/spa/api/external-api/freepbx/report?dateFrom=2026-10-26&dateTo=2026-10-30",
+			"/spa/api/external-api/freepbx/records?date=2026-10-30&number=151",
+			"/spa/api/external-api/freepbx/records/1793364034.43219/audio?ext=151",
+		} {
+			resp := request(t, server, http.MethodGet, path, bearer, "")
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("%s: статус = %d, ожидался 503", path, resp.StatusCode)
+			}
+		}
+	})
+}

@@ -17,6 +17,7 @@ import (
 	"go_external_api_document_flow/internal/modules"
 	"go_external_api_document_flow/internal/modules/citizenappeals"
 	"go_external_api_document_flow/internal/modules/contractapplications"
+	"go_external_api_document_flow/internal/modules/freepbx"
 	"go_external_api_document_flow/internal/modules/vacancies"
 	"go_external_api_document_flow/internal/modules/vacancyapplications"
 	"go_external_api_document_flow/internal/modules/voicemail"
@@ -64,6 +65,7 @@ func buildModules(deps modules.Deps) []modules.Module {
 		vacancies.New(deps),
 		vacancyapplications.New(deps),
 		voicemail.New(),
+		freepbx.New(deps.Location),
 	}
 }
 
@@ -72,7 +74,7 @@ func (a *App) Run() error {
 		Addr:         fmt.Sprintf(":%s", a.cfg.App.Port),
 		Handler:      a.router,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		WriteTimeout: 120 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
 
