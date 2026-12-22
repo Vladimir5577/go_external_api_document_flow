@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -165,11 +166,13 @@ func (c *Client) FetchDayCDRs(ctx context.Context, date string) ([]CDRRecord, er
 	return all, nil
 }
 
+// dedupKey строит ключ строки CDR для защиты от дублей на стыке страниц.
+// ВАЖНО: поле GraphQL `id` в FreePBX равно base64("cdr:" + uniqueid) и НЕ уникально
+// для отдельной строки CDR — несколько плеч одного вызова (например, перевод или очередь)
+// имеют одинаковые id и uniqueid, но разные sequence / calldate / disposition / duration.
 func dedupKey(r CDRRecord) string {
-	if r.ID != "" {
-		return r.ID
-	}
-	return r.UniqueID + "|" + r.Sequence + "|" + r.CallDate + "|" + r.Dst
+	return r.UniqueID + "|" + r.Sequence + "|" + r.CallDate + "|" + r.Src + "|" + r.Dst + "|" +
+		r.Disposition + "|" + strconv.Itoa(r.Duration) + "|" + strconv.Itoa(r.Billsec) + "|" + r.RecordingFile
 }
 
 type gqlRequest struct {

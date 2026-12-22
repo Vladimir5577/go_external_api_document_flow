@@ -161,19 +161,19 @@ func TestClientPaginationDedupAndTokenRefresh(t *testing.T) {
 
 			var batch []CDRRecord
 			if strings.Contains(req.Query, "after: 0") {
+				// Два плеча одного вызова с ОДИНАКОВЫМИ id и uniqueid, но разными sequence
+				// — оба должны сохраниться!
 				batch = []CDRRecord{
-					{ID: "a1", UniqueID: "1.1", CallDate: "2026-10-30 12:00:00", Dst: "151", Duration: 10, Disposition: "ANSWERED"},
-					{ID: "a2", UniqueID: "1.2", CallDate: "2026-10-30 11:00:00", Dst: "151", Duration: 20, Disposition: "NO ANSWER"},
+					{ID: "Y2RyOjEuMQ==", UniqueID: "1.1", Sequence: "100", CallDate: "2026-10-30 12:00:00", Dst: "151", Duration: 10, Disposition: "ANSWERED"},
+					{ID: "Y2RyOjEuMQ==", UniqueID: "1.1", Sequence: "101", CallDate: "2026-10-30 12:00:05", Dst: "151", Duration: 20, Disposition: "BUSY"},
+				}
+			} else if strings.Contains(req.Query, "after: 2") {
+				// Имитируем дубликат на стыке страниц (sequence=101) + новую запись (sequence=102)
+				batch = []CDRRecord{
+					{ID: "Y2RyOjEuMQ==", UniqueID: "1.1", Sequence: "101", CallDate: "2026-10-30 12:00:05", Dst: "151", Duration: 20, Disposition: "BUSY"},
+					{ID: "Y2RyOjEuMw==", UniqueID: "1.3", Sequence: "102", CallDate: "2026-10-30 10:00:00", Dst: "151", Duration: 30, Disposition: "NO ANSWER"},
 				}
 			} else {
-				// Имитируем дубликат на стыке страниц ("a2") + новую запись ("a3")
-				batch = []CDRRecord{
-					{ID: "a2", UniqueID: "1.2", CallDate: "2026-10-30 11:00:00", Dst: "151", Duration: 20, Disposition: "NO ANSWER"},
-					{ID: "a3", UniqueID: "1.3", CallDate: "2026-10-30 10:00:00", Dst: "151", Duration: 30, Disposition: "BUSY"},
-				}
-			}
-			// Чтобы остановить пагинацию после 2-й страницы, сделаем pageSize=2 и вернём 1 элемент на 3-й:
-			if strings.Contains(req.Query, "after: 4") {
 				batch = nil
 			}
 
