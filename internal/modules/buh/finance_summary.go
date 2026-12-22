@@ -33,7 +33,7 @@ func (b financeBranch) metricKey(section string) string {
 
 // Ровно 7 подразделений, участвующих в финансовом отчёте (Амвросиевский и Ясиноватский исключены).
 var financeBranches = []financeBranch{
-	{Slug: "go", UID: "1fc97936-a783-11ed-ba9d-7085c26a3d6b", Label: "ГУП ДНР"},
+	{Slug: "head_office", UID: "1fc97936-a783-11ed-ba9d-7085c26a3d6b", Label: "ГУП ДНР"},
 	{Slug: "donetsk", UID: "dc00bbcc-4f17-11ef-ba7b-00155d06050b", Label: "ДОНЕЦКИЙ ФИЛИАЛ"},
 	{Slug: "mariupol", UID: "dc00bbed-4f17-11ef-ba7b-00155d06050b", Label: "МАРИУПОЛЬСКИЙ ФИЛИАЛ"},
 	{Slug: "makeevka", UID: "e4679d16-53e2-11ef-ba7b-00155d06050b", Label: "МАКЕЕВСКИЙ ФИЛИАЛ"},

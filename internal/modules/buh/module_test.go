@@ -230,8 +230,8 @@ func TestFinanceSummary(t *testing.T) {
 			t.Fatalf("unexpected week meta: %+v", w0)
 		}
 		// Амвросиевский (777777) must be ignored.
-		if w0.Debit.Rows[0].MetricKey != "finance_debit_go" || w0.Debit.Rows[0].ByAccount["62.01"] != 1000.13 || w0.Debit.Rows[0].ByAccount["60.02"] != -1234.56 {
-			t.Fatalf("unexpected go debit row: %+v", w0.Debit.Rows[0])
+		if w0.Debit.Rows[0].MetricKey != "finance_debit_head_office" || w0.Debit.Rows[0].ByAccount["62.01"] != 1000.13 || w0.Debit.Rows[0].ByAccount["60.02"] != -1234.56 {
+			t.Fatalf("unexpected head_office debit row: %+v", w0.Debit.Rows[0])
 		}
 		if w0.Debit.GrandTotal != -234.43 {
 			t.Fatalf("debit grandTotal = %v, want -234.43", w0.Debit.GrandTotal)
