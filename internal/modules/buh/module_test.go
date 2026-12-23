@@ -133,51 +133,73 @@ func TestBuhModule(t *testing.T) {
 }
 
 func TestFinanceSummary(t *testing.T) {
-	var lastTurnoversReq upstreamTurnoversRequest
+	var turnoverReqs []upstreamTurnoversRequest
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		switch r.URL.Path {
 		case "/accounts":
 			_, _ = w.Write([]byte(`{
 				"items": [
-					{"code":"62.01","name":"Покупатели","has_children":true,"deleted":false},
-					{"code":"60.02","name":"Авансы выданные","has_children":false,"deleted":false},
-					{"code":"60.01","name":"Поставщики","has_children":false,"deleted":false},
-					{"code":"62.02","name":"Авансы полученные","has_children":false,"deleted":true},
-					{"code":"70","name":"Зарплата","has_children":false,"deleted":false},
-					{"code":"68.01","name":"НДФЛ","has_children":false,"deleted":false},
-					{"code":"51","name":"Расчётный счёт","has_children":false,"deleted":false}
+					{"code":"62.01","name":"Покупатели","parent_code":"62","has_children":true,"deleted":false},
+					{"code":"62.01.1","name":"Покупатели (Ленинский район)","parent_code":"62.01","has_children":false,"deleted":false},
+					{"code":"60.02","name":"Авансы выданные","parent_code":"60","has_children":false,"deleted":false},
+					{"code":"60.01","name":"Поставщики","parent_code":"60","has_children":false,"deleted":false},
+					{"code":"62.02","name":"Авансы полученные","parent_code":"62","has_children":false,"deleted":true},
+					{"code":"70","name":"Зарплата","parent_code":"","has_children":false,"deleted":false},
+					{"code":"68.01","name":"НДФЛ","parent_code":"68","has_children":false,"deleted":false},
+					{"code":"51","name":"Расчётный счёт","parent_code":"","has_children":false,"deleted":false}
 				]
 			}`))
 		case "/turnovers":
-			if err := json.NewDecoder(r.Body).Decode(&lastTurnoversReq); err != nil {
+			var req upstreamTurnoversRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if lastTurnoversReq.GroupBy == "total" {
-				// 1 week: 2026-01-05 .. 2026-01-11
+			turnoverReqs = append(turnoverReqs, req)
+			if req.GroupBy == "total" {
+				if req.IncludeChildren {
+					// 1 week debit with child 62.01.1 returned as separate row
+					_, _ = w.Write([]byte(`{
+						"rows": [
+							{"period_end":"2026-01-11","organization":"1FC97936-A783-11ED-BA9D-7085C26A3D6B","account":"62.01","closing_dt":900.126,"closing_kt":0,"turnover_kt":0},
+							{"period_end":"2026-01-11","organization":"1FC97936-A783-11ED-BA9D-7085C26A3D6B","account":"62.01.1","closing_dt":100,"closing_kt":0,"turnover_kt":0},
+							{"period_end":"2026-01-11","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"60.02","closing_dt":-1234.56,"closing_kt":0,"turnover_kt":0},
+							{"period_end":"2026-01-11","organization":"dc00bbd3-4f17-11ef-ba7b-00155d06050b","account":"62.01","closing_dt":777777,"closing_kt":0,"turnover_kt":0}
+						]
+					}`))
+					return
+				}
+				// 1 week other sections: credit, salary, taxes, cashflow
 				_, _ = w.Write([]byte(`{
 					"rows": [
-						{"period_end":"2026-01-11","organization":"1FC97936-A783-11ED-BA9D-7085C26A3D6B","account":"62.01","closing_dt":1000.126,"closing_kt":0,"turnover_kt":0},
-						{"period_end":"2026-01-11","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"60.02","closing_dt":-1234.56,"closing_kt":0,"turnover_kt":0},
-						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"60.01","closing_dt":0,"closing_kt":500.5,"turnover_kt":0},
-						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"70","closing_dt":0,"closing_kt":0,"turnover_kt":300000},
-						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"68.01","closing_dt":0,"closing_kt":0,"turnover_kt":45000.25},
-						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"51","closing_dt":9999.99,"closing_kt":0,"turnover_kt":0},
-						{"period_end":"2026-01-11","organization":"dc00bbd3-4f17-11ef-ba7b-00155d06050b","account":"62.01","closing_dt":777777,"closing_kt":0,"turnover_kt":0}
+						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"60.01","closing_dt":0,"closing_kt":500.5,"turnover_dt":0,"turnover_kt":0},
+						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"70","closing_dt":0,"closing_kt":0,"turnover_dt":0,"turnover_kt":300000},
+						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"68.01","closing_dt":0,"closing_kt":0,"turnover_dt":0,"turnover_kt":45000.25},
+						{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"51","closing_dt":0,"closing_kt":0,"turnover_dt":120000.75,"turnover_kt":85000.5}
 					]
 				}`))
 				return
 			}
 			// Multi-week: 2025-12-29..2026-01-04 (2026-W01) and 2026-01-05..2026-01-11 (2026-W02)
+			if req.IncludeChildren {
+				_, _ = w.Write([]byte(`{
+					"rows": [
+						{"period_end":"2025-12-30","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"62.01","closing_dt":999,"closing_kt":0,"turnover_kt":0},
+						{"period_end":"2026-01-04T00:00:00","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"62.01","closing_dt":100,"closing_kt":0,"turnover_kt":0},
+						{"period_end":"2026-01-11","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"62.01","closing_dt":200,"closing_kt":0,"turnover_kt":0}
+					]
+				}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{
 				"rows": [
-					{"period_end":"2025-12-30","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"62.01","closing_dt":999,"closing_kt":0,"turnover_kt":0},
-					{"period_end":"2026-01-04T00:00:00","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"62.01","closing_dt":100,"closing_kt":0,"turnover_kt":0},
-					{"period_end":"2025-12-30","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"70","closing_dt":0,"closing_kt":0,"turnover_kt":10},
-					{"period_end":"2026-01-02","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"70","closing_dt":0,"closing_kt":0,"turnover_kt":25.5},
-					{"period_end":"2026-01-11","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"62.01","closing_dt":200,"closing_kt":0,"turnover_kt":0},
-					{"period_end":"2026-01-07","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"70","closing_dt":0,"closing_kt":0,"turnover_kt":40}
+					{"period_end":"2025-12-30","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"70","closing_dt":0,"closing_kt":0,"turnover_dt":0,"turnover_kt":10},
+					{"period_end":"2026-01-02","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"70","closing_dt":0,"closing_kt":0,"turnover_dt":0,"turnover_kt":25.5},
+					{"period_end":"2026-01-07","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"70","closing_dt":0,"closing_kt":0,"turnover_dt":0,"turnover_kt":40},
+					{"period_end":"2025-12-30","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"51","closing_dt":0,"closing_kt":0,"turnover_dt":500,"turnover_kt":100},
+					{"period_end":"2026-01-03","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"51","closing_dt":0,"closing_kt":0,"turnover_dt":250.5,"turnover_kt":50.25},
+					{"period_end":"2026-01-07","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"51","closing_dt":0,"closing_kt":0,"turnover_dt":900,"turnover_kt":300}
 				]
 			}`))
 		}
@@ -192,25 +214,31 @@ func TestFinanceSummary(t *testing.T) {
 	}
 	r := newTestRouter(t, cfg, "ROLE_ADMIN")
 
-	t.Run("single week uses group_by=total and aggregates all 4 sections", func(t *testing.T) {
+	t.Run("single week uses group_by=total and aggregates all 6 sections", func(t *testing.T) {
+		turnoverReqs = nil
 		payload := `{
 			"dateFrom":"2026-01-06",
 			"dateTo":"2026-01-09",
 			"debitAccounts":["62.01","60.02","62.01"],
 			"creditAccounts":["60.01","62.02"],
 			"salaryAccounts":["70"],
-			"taxesAccounts":["68.01"]
+			"taxesAccounts":["68.01"],
+			"cashflowAccounts":["51"]
 		}`
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/spa/api/external-api/buh/finance-summary", strings.NewReader(payload)))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		if lastTurnoversReq.GroupBy != "total" || lastTurnoversReq.DateFrom != "2026-01-05" || lastTurnoversReq.DateTo != "2026-01-11" {
-			t.Fatalf("unexpected turnovers req: %+v", lastTurnoversReq)
+		if len(turnoverReqs) != 2 {
+			t.Fatalf("turnoverReqs len = %d, want 2 (debit + others)", len(turnoverReqs))
 		}
-		if lastTurnoversReq.IncludeChildren || len(lastTurnoversReq.Organizations) != 7 {
-			t.Fatalf("unexpected orgs/children: %+v", lastTurnoversReq)
+		debitReq, otherReq := turnoverReqs[0], turnoverReqs[1]
+		if !debitReq.IncludeChildren || debitReq.GroupBy != "total" || debitReq.DateFrom != "2026-01-05" || debitReq.DateTo != "2026-01-11" || len(debitReq.Organizations) != 7 {
+			t.Fatalf("unexpected debit turnovers req: %+v", debitReq)
+		}
+		if otherReq.IncludeChildren || otherReq.GroupBy != "total" || otherReq.DateFrom != "2026-01-05" || otherReq.DateTo != "2026-01-11" || len(otherReq.Organizations) != 7 {
+			t.Fatalf("unexpected other turnovers req: %+v", otherReq)
 		}
 
 		var got financeSummaryResponse
@@ -220,8 +248,8 @@ func TestFinanceSummary(t *testing.T) {
 		if len(got.Weeks) != 1 || len(got.Branches) != 7 {
 			t.Fatalf("weeks=%d branches=%d", len(got.Weeks), len(got.Branches))
 		}
-		if len(got.Warnings) != 2 {
-			t.Fatalf("global warnings = %v, want 2 (has_children + deleted)", got.Warnings)
+		if len(got.Warnings) != 1 {
+			t.Fatalf("global warnings = %v, want 1 (deleted 62.02 only; 62.01 has include_children=true)", got.Warnings)
 		}
 
 		w0 := got.Weeks[0]
@@ -235,8 +263,8 @@ func TestFinanceSummary(t *testing.T) {
 		if w0.Debit.GrandTotal != -234.43 {
 			t.Fatalf("debit grandTotal = %v, want -234.43", w0.Debit.GrandTotal)
 		}
-		if w0.Credit.GrandTotal != 500.5 || w0.Salary.GrandTotal != 300000 || w0.Taxes.GrandTotal != 45000.25 {
-			t.Fatalf("unexpected section grand totals: credit=%v salary=%v taxes=%v", w0.Credit.GrandTotal, w0.Salary.GrandTotal, w0.Taxes.GrandTotal)
+		if w0.Credit.GrandTotal != 500.5 || w0.Salary.GrandTotal != 300000 || w0.Taxes.GrandTotal != 45000.25 || w0.Inflow.GrandTotal != 120000.75 || w0.Outflow.GrandTotal != 85000.5 {
+			t.Fatalf("unexpected section grand totals: credit=%v salary=%v taxes=%v inflow=%v outflow=%v", w0.Credit.GrandTotal, w0.Salary.GrandTotal, w0.Taxes.GrandTotal, w0.Inflow.GrandTotal, w0.Outflow.GrandTotal)
 		}
 		if len(w0.Warnings) != 1 || !strings.Contains(w0.Warnings[0], "-1 234,56 руб.") {
 			t.Fatalf("unexpected week warnings: %v", w0.Warnings)
@@ -244,21 +272,29 @@ func TestFinanceSummary(t *testing.T) {
 	})
 
 	t.Run("multi-week uses group_by=day, balances on Sunday only, turnovers summed Mon-Sun", func(t *testing.T) {
+		turnoverReqs = nil
 		payload := `{
 			"dateFrom":"2025-12-31",
 			"dateTo":"2026-01-08",
 			"debitAccounts":["62.01"],
 			"creditAccounts":["60.01"],
 			"salaryAccounts":["70"],
-			"taxesAccounts":["68.01"]
+			"taxesAccounts":["68.01"],
+			"cashflowAccounts":["51"]
 		}`
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/spa/api/external-api/buh/finance-summary", strings.NewReader(payload)))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		if lastTurnoversReq.GroupBy != "day" || lastTurnoversReq.DateFrom != "2025-12-29" || lastTurnoversReq.DateTo != "2026-01-11" {
-			t.Fatalf("unexpected turnovers req: %+v", lastTurnoversReq)
+		if len(turnoverReqs) != 2 {
+			t.Fatalf("turnoverReqs len = %d, want 2", len(turnoverReqs))
+		}
+		if !turnoverReqs[0].IncludeChildren || turnoverReqs[0].GroupBy != "day" || turnoverReqs[0].DateFrom != "2025-12-29" || turnoverReqs[0].DateTo != "2026-01-11" {
+			t.Fatalf("unexpected debit turnovers req: %+v", turnoverReqs[0])
+		}
+		if turnoverReqs[1].IncludeChildren || turnoverReqs[1].GroupBy != "day" || turnoverReqs[1].DateFrom != "2025-12-29" || turnoverReqs[1].DateTo != "2026-01-11" {
+			t.Fatalf("unexpected other turnovers req: %+v", turnoverReqs[1])
 		}
 
 		var got financeSummaryResponse
@@ -269,11 +305,11 @@ func TestFinanceSummary(t *testing.T) {
 			t.Fatalf("weeks = %d, want 2", len(got.Weeks))
 		}
 		// Week 1: 2025-12-29..2026-01-04 (2026-W01). Dec 30 balance 999 must NOT be included; Sunday Jan 4 balance 100 must be used.
-		// Salary sums Dec 30 (10) + Jan 2 (25.5) = 35.5.
-		if got.Weeks[0].ISOYear != 2026 || got.Weeks[0].ISOWeek != 1 || got.Weeks[0].Debit.GrandTotal != 100 || got.Weeks[0].Salary.GrandTotal != 35.5 {
+		// Salary sums Dec 30 (10) + Jan 2 (25.5) = 35.5. Inflow sums 500 + 250.5 = 750.5. Outflow sums 100 + 50.25 = 150.25.
+		if got.Weeks[0].ISOYear != 2026 || got.Weeks[0].ISOWeek != 1 || got.Weeks[0].Debit.GrandTotal != 100 || got.Weeks[0].Salary.GrandTotal != 35.5 || got.Weeks[0].Inflow.GrandTotal != 750.5 || got.Weeks[0].Outflow.GrandTotal != 150.25 {
 			t.Fatalf("week0 = %+v", got.Weeks[0])
 		}
-		if got.Weeks[1].ISOYear != 2026 || got.Weeks[1].ISOWeek != 2 || got.Weeks[1].Debit.GrandTotal != 200 || got.Weeks[1].Salary.GrandTotal != 40 {
+		if got.Weeks[1].ISOYear != 2026 || got.Weeks[1].ISOWeek != 2 || got.Weeks[1].Debit.GrandTotal != 200 || got.Weeks[1].Salary.GrandTotal != 40 || got.Weeks[1].Inflow.GrandTotal != 900 || got.Weeks[1].Outflow.GrandTotal != 300 {
 			t.Fatalf("week1 = %+v", got.Weeks[1])
 		}
 	})
@@ -286,10 +322,10 @@ func TestFinanceSummary(t *testing.T) {
 		}{
 			{"invalid date", `{"dateFrom":"bad","dateTo":"2026-01-05"}`, "Некорректная начальная дата"},
 			{"reversed range", `{"dateFrom":"2026-01-10","dateTo":"2026-01-05"}`, "Конечная дата не может быть раньше"},
-			{"over 52 weeks", `{"dateFrom":"2025-01-01","dateTo":"2026-02-01","debitAccounts":["62.01"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"]}`, "максимум 52"},
+			{"over 52 weeks", `{"dateFrom":"2025-01-01","dateTo":"2026-02-01","debitAccounts":["62.01"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"],"cashflowAccounts":["51"]}`, "максимум 52"},
 			{"missing account list", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05"}`, "Укажите список счетов дебиторки"},
-			{"empty account list", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["  "],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"]}`, "Укажите хотя бы один номер счёта дебиторки"},
-			{"unknown account in 1C", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["99.99"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"]}`, "Не найдены счета в плане счетов 1С: 99.99"},
+			{"empty account list", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["  "],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"],"cashflowAccounts":["51"]}`, "Укажите хотя бы один номер счёта дебиторки"},
+			{"unknown account in 1C", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["99.99"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"],"cashflowAccounts":["51"]}`, "Не найдены счета в плане счетов 1С: 99.99"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

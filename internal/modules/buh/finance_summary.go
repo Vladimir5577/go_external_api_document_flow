@@ -43,23 +43,25 @@ var financeBranches = []financeBranch{
 }
 
 type financeSummaryRequestRaw struct {
-	DateFrom       string          `json:"dateFrom"`
-	DateTo         string          `json:"dateTo"`
-	DebitAccounts  json.RawMessage `json:"debitAccounts"`
-	CreditAccounts json.RawMessage `json:"creditAccounts"`
-	SalaryAccounts json.RawMessage `json:"salaryAccounts"`
-	TaxesAccounts  json.RawMessage `json:"taxesAccounts"`
+	DateFrom         string          `json:"dateFrom"`
+	DateTo           string          `json:"dateTo"`
+	DebitAccounts    json.RawMessage `json:"debitAccounts"`
+	CreditAccounts   json.RawMessage `json:"creditAccounts"`
+	SalaryAccounts   json.RawMessage `json:"salaryAccounts"`
+	TaxesAccounts    json.RawMessage `json:"taxesAccounts"`
+	CashflowAccounts json.RawMessage `json:"cashflowAccounts"`
 }
 
 type financeSummaryInput struct {
-	dateFrom       string
-	dateTo         string
-	startMonday    time.Time
-	endMonday      time.Time
-	debitAccounts  []string
-	creditAccounts []string
-	salaryAccounts []string
-	taxesAccounts  []string
+	dateFrom         string
+	dateTo           string
+	startMonday      time.Time
+	endMonday        time.Time
+	debitAccounts    []string
+	creditAccounts   []string
+	salaryAccounts   []string
+	taxesAccounts    []string
+	cashflowAccounts []string
 }
 
 type financeAccountInfo struct {
@@ -97,17 +99,20 @@ type financeWeekSummary struct {
 	Credit       financeSection `json:"credit"`
 	Salary       financeSection `json:"salary"`
 	Taxes        financeSection `json:"taxes"`
+	Inflow       financeSection `json:"inflow"`
+	Outflow      financeSection `json:"outflow"`
 	Warnings     []string       `json:"warnings"`
 }
 
 type financeSummaryResponse struct {
-	DateFrom       string               `json:"dateFrom"`
-	DateTo         string               `json:"dateTo"`
-	DebitAccounts  []financeAccountInfo `json:"debitAccounts"`
-	CreditAccounts []financeAccountInfo `json:"creditAccounts"`
-	SalaryAccounts []financeAccountInfo `json:"salaryAccounts"`
-	TaxesAccounts  []financeAccountInfo `json:"taxesAccounts"`
-	Branches       []financeBranchMeta  `json:"branches"`
+	DateFrom         string               `json:"dateFrom"`
+	DateTo           string               `json:"dateTo"`
+	DebitAccounts    []financeAccountInfo `json:"debitAccounts"`
+	CreditAccounts   []financeAccountInfo `json:"creditAccounts"`
+	SalaryAccounts   []financeAccountInfo `json:"salaryAccounts"`
+	TaxesAccounts    []financeAccountInfo `json:"taxesAccounts"`
+	CashflowAccounts []financeAccountInfo `json:"cashflowAccounts"`
+	Branches         []financeBranchMeta  `json:"branches"`
 	Weeks          []financeWeekSummary `json:"weeks"`
 	Warnings       []string             `json:"warnings"`
 }
@@ -115,6 +120,7 @@ type financeSummaryResponse struct {
 type upstreamAccount struct {
 	Code        string `json:"code"`
 	Name        string `json:"name"`
+	ParentCode  string `json:"parent_code"`
 	HasChildren bool   `json:"has_children"`
 	Deleted     bool   `json:"deleted"`
 }
@@ -134,6 +140,7 @@ type upstreamTurnoverRow struct {
 	Account      string  `json:"account"`
 	ClosingDt    float64 `json:"closing_dt"`
 	ClosingKt    float64 `json:"closing_kt"`
+	TurnoverDt   float64 `json:"turnover_dt"`
 	TurnoverKt   float64 `json:"turnover_kt"`
 }
 
@@ -228,16 +235,21 @@ func parseFinanceSummaryInput(r *http.Request) (*financeSummaryInput, error) {
 	if err != nil {
 		return nil, err
 	}
+	cashflowAccounts, err := parseAccountList(raw.CashflowAccounts, "денежного потока")
+	if err != nil {
+		return nil, err
+	}
 
 	return &financeSummaryInput{
-		dateFrom:       dateFrom,
-		dateTo:         dateTo,
-		startMonday:    startMonday,
-		endMonday:      endMonday,
-		debitAccounts:  debitAccounts,
-		creditAccounts: creditAccounts,
-		salaryAccounts: salaryAccounts,
-		taxesAccounts:  taxesAccounts,
+		dateFrom:         dateFrom,
+		dateTo:           dateTo,
+		startMonday:      startMonday,
+		endMonday:        endMonday,
+		debitAccounts:    debitAccounts,
+		creditAccounts:   creditAccounts,
+		salaryAccounts:   salaryAccounts,
+		taxesAccounts:    taxesAccounts,
+		cashflowAccounts: cashflowAccounts,
 	}, nil
 }
 
@@ -324,12 +336,17 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		}
 	}
 
-	allRequestedCodes := dedupeCodes(
-		input.debitAccounts,
+	otherCodes := dedupeCodes(
 		input.creditAccounts,
 		input.salaryAccounts,
 		input.taxesAccounts,
+		input.cashflowAccounts,
 	)
+	otherCodesSet := make(map[string]struct{}, len(otherCodes))
+	for _, code := range otherCodes {
+		otherCodesSet[code] = struct{}{}
+	}
+	allRequestedCodes := dedupeCodes(input.debitAccounts, otherCodes)
 
 	missingCodes := make([]string, 0)
 	globalWarnings := make([]string, 0)
@@ -347,7 +364,7 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		if name != "" {
 			nameSuffix = fmt.Sprintf(" (%s)", name)
 		}
-		if entry.HasChildren {
+		if _, inOther := otherCodesSet[code]; inOther && entry.HasChildren {
 			globalWarnings = append(globalWarnings, fmt.Sprintf(
 				"Счёт %s%s имеет субсчета — при запросе с include_children: false их суммы не учитываются.",
 				code,
@@ -405,15 +422,30 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 
 	// Диапазон с понедельника первой недели по воскресенье последней недели:
 	// - дебиторка (closing_dt) и кредиторка (closing_kt) берутся строго на воскресенье;
-	// - зарплата и налоги (turnover_kt) суммируются за все 7 дней каждой ISO-недели (Пн–Вс).
+	// - зарплата и налоги (turnover_kt), поступления (turnover_dt) и списания (turnover_kt)
+	//   суммируются за все 7 дней каждой ISO-недели (Пн–Вс).
 	groupBy := "day"
 	if len(targetWeeks) == 1 {
 		groupBy = "total"
 	}
 
-	turnoverRows, err := m.fetchUpstreamTurnovers(ctx, upstreamTurnoversRequest{
+	// Дебиторка запрашивается отдельно с include_children: true (например, 62.01 + субсчёт 62.01.1);
+	// кредиторка, зарплата и налоги остаются с include_children: false.
+	debitTurnoverRows, err := m.fetchUpstreamTurnovers(ctx, upstreamTurnoversRequest{
 		Organizations:   orgUIDs,
-		Accounts:        allRequestedCodes,
+		Accounts:        input.debitAccounts,
+		DateFrom:        firstMonday,
+		DateTo:          lastSunday,
+		GroupBy:         groupBy,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	otherTurnoverRows, err := m.fetchUpstreamTurnovers(ctx, upstreamTurnoversRequest{
+		Organizations:   orgUIDs,
+		Accounts:        otherCodes,
 		DateFrom:        firstMonday,
 		DateTo:          lastSunday,
 		GroupBy:         groupBy,
@@ -427,8 +459,28 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 	creditMatrix := newSectionMatrix(targetWeeks, input.creditAccounts)
 	salaryMatrix := newSectionMatrix(targetWeeks, input.salaryAccounts)
 	taxesMatrix := newSectionMatrix(targetWeeks, input.taxesAccounts)
+	inflowMatrix := newSectionMatrix(targetWeeks, input.cashflowAccounts)
+	outflowMatrix := newSectionMatrix(targetWeeks, input.cashflowAccounts)
 
-	for _, row := range turnoverRows {
+	debitCodesSet := make(map[string]struct{}, len(input.debitAccounts))
+	for _, code := range input.debitAccounts {
+		debitCodesSet[code] = struct{}{}
+	}
+
+	for _, row := range debitTurnoverRows {
+		periodEnd := strings.TrimSpace(row.PeriodEnd)
+		if len(periodEnd) > 10 {
+			periodEnd = periodEnd[:10]
+		}
+		if _, isSunday := targetSundays[periodEnd]; !isSunday {
+			continue
+		}
+		orgKey := strings.ToLower(strings.TrimSpace(row.Organization))
+		code := resolveRequestedAccount(strings.TrimSpace(row.Account), debitCodesSet, catalog)
+		addToMatrix(debitMatrix, periodEnd, orgKey, code, row.ClosingDt)
+	}
+
+	for _, row := range otherTurnoverRows {
 		periodEnd := strings.TrimSpace(row.PeriodEnd)
 		if len(periodEnd) > 10 {
 			periodEnd = periodEnd[:10]
@@ -437,13 +489,14 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		code := strings.TrimSpace(row.Account)
 
 		if _, isSunday := targetSundays[periodEnd]; isSunday {
-			addToMatrix(debitMatrix, periodEnd, orgKey, code, row.ClosingDt)
 			addToMatrix(creditMatrix, periodEnd, orgKey, code, row.ClosingKt)
 		}
 
 		if weekSunday, ok := dayToSunday[periodEnd]; ok {
 			addToMatrix(salaryMatrix, weekSunday, orgKey, code, row.TurnoverKt)
 			addToMatrix(taxesMatrix, weekSunday, orgKey, code, row.TurnoverKt)
+			addToMatrix(inflowMatrix, weekSunday, orgKey, code, row.TurnoverDt)
+			addToMatrix(outflowMatrix, weekSunday, orgKey, code, row.TurnoverKt)
 		}
 	}
 
@@ -483,12 +536,26 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 			"taxes",
 			"Отрицательный оборот по кредиту (налоги)",
 		)
+		inflowSection, inflowWarn := buildSection(
+			inflowMatrix[sunday],
+			input.cashflowAccounts,
+			"inflow",
+			"Отрицательный оборот по дебету (поступления средств)",
+		)
+		outflowSection, outflowWarn := buildSection(
+			outflowMatrix[sunday],
+			input.cashflowAccounts,
+			"outflow",
+			"Отрицательный оборот по кредиту (списания средств)",
+		)
 
-		weekWarnings := make([]string, 0, len(debitWarn)+len(creditWarn)+len(salaryWarn)+len(taxesWarn))
+		weekWarnings := make([]string, 0, len(debitWarn)+len(creditWarn)+len(salaryWarn)+len(taxesWarn)+len(inflowWarn)+len(outflowWarn))
 		weekWarnings = append(weekWarnings, debitWarn...)
 		weekWarnings = append(weekWarnings, creditWarn...)
 		weekWarnings = append(weekWarnings, salaryWarn...)
 		weekWarnings = append(weekWarnings, taxesWarn...)
+		weekWarnings = append(weekWarnings, inflowWarn...)
+		weekWarnings = append(weekWarnings, outflowWarn...)
 
 		weeksPayload = append(weeksPayload, financeWeekSummary{
 			StartDate:    target.startDate,
@@ -500,18 +567,21 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 			Credit:       creditSection,
 			Salary:       salarySection,
 			Taxes:        taxesSection,
+			Inflow:       inflowSection,
+			Outflow:      outflowSection,
 			Warnings:     weekWarnings,
 		})
 	}
 
 	return &financeSummaryResponse{
-		DateFrom:       input.dateFrom,
-		DateTo:         input.dateTo,
-		DebitAccounts:  mapAccountInfo(input.debitAccounts, catalogMeta),
-		CreditAccounts: mapAccountInfo(input.creditAccounts, catalogMeta),
-		SalaryAccounts: mapAccountInfo(input.salaryAccounts, catalogMeta),
-		TaxesAccounts:  mapAccountInfo(input.taxesAccounts, catalogMeta),
-		Branches:       branchesMeta,
+		DateFrom:         input.dateFrom,
+		DateTo:           input.dateTo,
+		DebitAccounts:    mapAccountInfo(input.debitAccounts, catalogMeta),
+		CreditAccounts:   mapAccountInfo(input.creditAccounts, catalogMeta),
+		SalaryAccounts:   mapAccountInfo(input.salaryAccounts, catalogMeta),
+		TaxesAccounts:    mapAccountInfo(input.taxesAccounts, catalogMeta),
+		CashflowAccounts: mapAccountInfo(input.cashflowAccounts, catalogMeta),
+		Branches:         branchesMeta,
 		Weeks:          weeksPayload,
 		Warnings:       globalWarnings,
 	}, nil
@@ -670,6 +740,29 @@ func newSectionMatrix(weeks []targetWeek, accountCodes []string) sectionMatrix {
 		m[w.endDate] = byOrg
 	}
 	return m
+}
+
+// resolveRequestedAccount возвращает код счёта из запрошенного списка;
+// если 1С вернула дочерний субсчёт отдельной строкой (при include_children: true),
+// поднимается по parent_code до ближайшего запрошенного родителя.
+func resolveRequestedAccount(code string, requested map[string]struct{}, catalog map[string]upstreamAccount) string {
+	cur := code
+	visited := make(map[string]struct{})
+	for cur != "" {
+		if _, ok := requested[cur]; ok {
+			return cur
+		}
+		if _, seen := visited[cur]; seen {
+			break
+		}
+		visited[cur] = struct{}{}
+		entry, ok := catalog[cur]
+		if !ok {
+			break
+		}
+		cur = strings.TrimSpace(entry.ParentCode)
+	}
+	return code
 }
 
 func addToMatrix(m sectionMatrix, sunday, orgKey, code string, delta float64) {
