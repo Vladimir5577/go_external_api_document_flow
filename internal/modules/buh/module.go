@@ -63,6 +63,7 @@ func (m *Module) Mount(r chi.Router) {
 		r.Get("/accounts", m.proxy(http.MethodGet, "/accounts"))
 		r.Post("/turnovers", m.proxy(http.MethodPost, "/turnovers"))
 		r.Post("/finance-summary", m.handleFinanceSummary)
+		r.Post("/mechanics-summary", m.handleMechanicsSummary)
 	})
 }
 

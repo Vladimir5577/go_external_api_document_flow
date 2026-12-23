@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go_external_api_document_flow/internal/platform/httpx"
@@ -393,6 +394,20 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		}
 	}
 
+	debitCodesSet := make(map[string]struct{}, len(input.debitAccounts))
+	for _, code := range input.debitAccounts {
+		debitCodesSet[code] = struct{}{}
+	}
+	for _, code := range input.debitAccounts {
+		if ancestor := findRequestedAncestor(code, debitCodesSet, catalog); ancestor != "" {
+			globalWarnings = append(globalWarnings, fmt.Sprintf(
+				"Счёт дебиторки %s является субсчётом %s — при include_children: true убедитесь, что 1С не дублирует его в родителе.",
+				code,
+				ancestor,
+			))
+		}
+	}
+
 	targetWeeks := make([]targetWeek, 0)
 	targetSundays := make(map[string]struct{})
 	dayToSunday := make(map[string]string)
@@ -430,29 +445,55 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 	}
 
 	// Дебиторка запрашивается отдельно с include_children: true (например, 62.01 + субсчёт 62.01.1);
-	// кредиторка, зарплата и налоги остаются с include_children: false.
-	debitTurnoverRows, err := m.fetchUpstreamTurnovers(ctx, upstreamTurnoversRequest{
-		Organizations:   orgUIDs,
-		Accounts:        input.debitAccounts,
-		DateFrom:        firstMonday,
-		DateTo:          lastSunday,
-		GroupBy:         groupBy,
-		IncludeChildren: true,
-	})
-	if err != nil {
-		return nil, err
-	}
+	// кредиторка, зарплата, налоги и денежный поток остаются с include_children: false.
+	// Оба запроса выполняются параллельно, чтобы не удваивать задержку на длинных диапазонах.
+	turnoversCtx, cancelTurnovers := context.WithCancel(ctx)
+	defer cancelTurnovers()
 
-	otherTurnoverRows, err := m.fetchUpstreamTurnovers(ctx, upstreamTurnoversRequest{
-		Organizations:   orgUIDs,
-		Accounts:        otherCodes,
-		DateFrom:        firstMonday,
-		DateTo:          lastSunday,
-		GroupBy:         groupBy,
-		IncludeChildren: false,
-	})
-	if err != nil {
-		return nil, err
+	var (
+		debitTurnoverRows []upstreamTurnoverRow
+		otherTurnoverRows []upstreamTurnoverRow
+		debitErr          error
+		otherErr          error
+		wg                sync.WaitGroup
+	)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		debitTurnoverRows, debitErr = m.fetchUpstreamTurnovers(turnoversCtx, upstreamTurnoversRequest{
+			Organizations:   orgUIDs,
+			Accounts:        input.debitAccounts,
+			DateFrom:        firstMonday,
+			DateTo:          lastSunday,
+			GroupBy:         groupBy,
+			IncludeChildren: true,
+		})
+		if debitErr != nil {
+			cancelTurnovers()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		otherTurnoverRows, otherErr = m.fetchUpstreamTurnovers(turnoversCtx, upstreamTurnoversRequest{
+			Organizations:   orgUIDs,
+			Accounts:        otherCodes,
+			DateFrom:        firstMonday,
+			DateTo:          lastSunday,
+			GroupBy:         groupBy,
+			IncludeChildren: false,
+		})
+		if otherErr != nil {
+			cancelTurnovers()
+		}
+	}()
+	wg.Wait()
+
+	if debitErr != nil {
+		return nil, debitErr
+	}
+	if otherErr != nil {
+		return nil, otherErr
 	}
 
 	debitMatrix := newSectionMatrix(targetWeeks, input.debitAccounts)
@@ -461,11 +502,6 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 	taxesMatrix := newSectionMatrix(targetWeeks, input.taxesAccounts)
 	inflowMatrix := newSectionMatrix(targetWeeks, input.cashflowAccounts)
 	outflowMatrix := newSectionMatrix(targetWeeks, input.cashflowAccounts)
-
-	debitCodesSet := make(map[string]struct{}, len(input.debitAccounts))
-	for _, code := range input.debitAccounts {
-		debitCodesSet[code] = struct{}{}
-	}
 
 	for _, row := range debitTurnoverRows {
 		periodEnd := strings.TrimSpace(row.PeriodEnd)
@@ -742,12 +778,14 @@ func newSectionMatrix(weeks []targetWeek, accountCodes []string) sectionMatrix {
 	return m
 }
 
-// resolveRequestedAccount возвращает код счёта из запрошенного списка;
-// если 1С вернула дочерний субсчёт отдельной строкой (при include_children: true),
-// поднимается по parent_code до ближайшего запрошенного родителя.
-func resolveRequestedAccount(code string, requested map[string]struct{}, catalog map[string]upstreamAccount) string {
-	cur := code
-	visited := make(map[string]struct{})
+// findRequestedAncestor ищет строго вышестоящего родителя code среди requested.
+func findRequestedAncestor(code string, requested map[string]struct{}, catalog map[string]upstreamAccount) string {
+	entry, ok := catalog[code]
+	if !ok {
+		return ""
+	}
+	cur := strings.TrimSpace(entry.ParentCode)
+	visited := map[string]struct{}{code: {}}
 	for cur != "" {
 		if _, ok := requested[cur]; ok {
 			return cur
@@ -756,11 +794,24 @@ func resolveRequestedAccount(code string, requested map[string]struct{}, catalog
 			break
 		}
 		visited[cur] = struct{}{}
-		entry, ok := catalog[cur]
+		parentEntry, ok := catalog[cur]
 		if !ok {
 			break
 		}
-		cur = strings.TrimSpace(entry.ParentCode)
+		cur = strings.TrimSpace(parentEntry.ParentCode)
+	}
+	return ""
+}
+
+// resolveRequestedAccount возвращает код счёта из запрошенного списка;
+// если 1С вернула дочерний субсчёт отдельной строкой (при include_children: true),
+// поднимается по parent_code до ближайшего запрошенного родителя.
+func resolveRequestedAccount(code string, requested map[string]struct{}, catalog map[string]upstreamAccount) string {
+	if _, ok := requested[code]; ok {
+		return code
+	}
+	if ancestor := findRequestedAncestor(code, requested, catalog); ancestor != "" {
+		return ancestor
 	}
 	return code
 }

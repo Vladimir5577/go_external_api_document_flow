@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,7 +134,33 @@ func TestBuhModule(t *testing.T) {
 }
 
 func TestFinanceSummary(t *testing.T) {
-	var turnoverReqs []upstreamTurnoversRequest
+	var (
+		mu           sync.Mutex
+		turnoverReqs []upstreamTurnoversRequest
+	)
+	resetReqs := func() {
+		mu.Lock()
+		turnoverReqs = nil
+		mu.Unlock()
+	}
+	findReqs := func() (debitReq, otherReq upstreamTurnoversRequest, ok bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(turnoverReqs) != 2 {
+			return debitReq, otherReq, false
+		}
+		var hasDebit, hasOther bool
+		for _, req := range turnoverReqs {
+			if req.IncludeChildren {
+				debitReq = req
+				hasDebit = true
+			} else {
+				otherReq = req
+				hasOther = true
+			}
+		}
+		return debitReq, otherReq, hasDebit && hasOther
+	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		switch r.URL.Path {
@@ -156,7 +183,9 @@ func TestFinanceSummary(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			mu.Lock()
 			turnoverReqs = append(turnoverReqs, req)
+			mu.Unlock()
 			if req.GroupBy == "total" {
 				if req.IncludeChildren {
 					// 1 week debit with child 62.01.1 returned as separate row
@@ -215,7 +244,7 @@ func TestFinanceSummary(t *testing.T) {
 	r := newTestRouter(t, cfg, "ROLE_ADMIN")
 
 	t.Run("single week uses group_by=total and aggregates all 6 sections", func(t *testing.T) {
-		turnoverReqs = nil
+		resetReqs()
 		payload := `{
 			"dateFrom":"2026-01-06",
 			"dateTo":"2026-01-09",
@@ -230,14 +259,14 @@ func TestFinanceSummary(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		if len(turnoverReqs) != 2 {
-			t.Fatalf("turnoverReqs len = %d, want 2 (debit + others)", len(turnoverReqs))
+		debitReq, otherReq, ok := findReqs()
+		if !ok {
+			t.Fatalf("expected 1 debit (include_children=true) and 1 other (include_children=false) request, got %+v", turnoverReqs)
 		}
-		debitReq, otherReq := turnoverReqs[0], turnoverReqs[1]
-		if !debitReq.IncludeChildren || debitReq.GroupBy != "total" || debitReq.DateFrom != "2026-01-05" || debitReq.DateTo != "2026-01-11" || len(debitReq.Organizations) != 7 {
+		if debitReq.GroupBy != "total" || debitReq.DateFrom != "2026-01-05" || debitReq.DateTo != "2026-01-11" || len(debitReq.Organizations) != 7 {
 			t.Fatalf("unexpected debit turnovers req: %+v", debitReq)
 		}
-		if otherReq.IncludeChildren || otherReq.GroupBy != "total" || otherReq.DateFrom != "2026-01-05" || otherReq.DateTo != "2026-01-11" || len(otherReq.Organizations) != 7 {
+		if otherReq.GroupBy != "total" || otherReq.DateFrom != "2026-01-05" || otherReq.DateTo != "2026-01-11" || len(otherReq.Organizations) != 7 {
 			t.Fatalf("unexpected other turnovers req: %+v", otherReq)
 		}
 
@@ -272,7 +301,7 @@ func TestFinanceSummary(t *testing.T) {
 	})
 
 	t.Run("multi-week uses group_by=day, balances on Sunday only, turnovers summed Mon-Sun", func(t *testing.T) {
-		turnoverReqs = nil
+		resetReqs()
 		payload := `{
 			"dateFrom":"2025-12-31",
 			"dateTo":"2026-01-08",
@@ -287,14 +316,15 @@ func TestFinanceSummary(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		if len(turnoverReqs) != 2 {
-			t.Fatalf("turnoverReqs len = %d, want 2", len(turnoverReqs))
+		debitReq, otherReq, ok := findReqs()
+		if !ok {
+			t.Fatalf("expected 1 debit + 1 other request, got %+v", turnoverReqs)
 		}
-		if !turnoverReqs[0].IncludeChildren || turnoverReqs[0].GroupBy != "day" || turnoverReqs[0].DateFrom != "2025-12-29" || turnoverReqs[0].DateTo != "2026-01-11" {
-			t.Fatalf("unexpected debit turnovers req: %+v", turnoverReqs[0])
+		if debitReq.GroupBy != "day" || debitReq.DateFrom != "2025-12-29" || debitReq.DateTo != "2026-01-11" {
+			t.Fatalf("unexpected debit turnovers req: %+v", debitReq)
 		}
-		if turnoverReqs[1].IncludeChildren || turnoverReqs[1].GroupBy != "day" || turnoverReqs[1].DateFrom != "2025-12-29" || turnoverReqs[1].DateTo != "2026-01-11" {
-			t.Fatalf("unexpected other turnovers req: %+v", turnoverReqs[1])
+		if otherReq.GroupBy != "day" || otherReq.DateFrom != "2025-12-29" || otherReq.DateTo != "2026-01-11" {
+			t.Fatalf("unexpected other turnovers req: %+v", otherReq)
 		}
 
 		var got financeSummaryResponse
@@ -311,6 +341,31 @@ func TestFinanceSummary(t *testing.T) {
 		}
 		if got.Weeks[1].ISOYear != 2026 || got.Weeks[1].ISOWeek != 2 || got.Weeks[1].Debit.GrandTotal != 200 || got.Weeks[1].Salary.GrandTotal != 40 || got.Weeks[1].Inflow.GrandTotal != 900 || got.Weeks[1].Outflow.GrandTotal != 300 {
 			t.Fatalf("week1 = %+v", got.Weeks[1])
+		}
+	})
+
+	t.Run("warns when debitAccounts contains both parent and child account", func(t *testing.T) {
+		resetReqs()
+		payload := `{
+			"dateFrom":"2026-01-06",
+			"dateTo":"2026-01-09",
+			"debitAccounts":["62.01","62.01.1"],
+			"creditAccounts":["60.01"],
+			"salaryAccounts":["70"],
+			"taxesAccounts":["68.01"],
+			"cashflowAccounts":["51"]
+		}`
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/spa/api/external-api/buh/finance-summary", strings.NewReader(payload)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var got financeSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "62.01.1") || !strings.Contains(got.Warnings[0], "62.01") {
+			t.Fatalf("expected overlap warning for 62.01.1/62.01, got %v", got.Warnings)
 		}
 	})
 
@@ -349,4 +404,76 @@ func TestFinanceSummary(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
+}
+
+func TestMechanicsSummary(t *testing.T) {
+	var lastReq upstreamTurnoversRequest
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		switch r.URL.Path {
+		case "/accounts":
+			_, _ = w.Write([]byte(`{
+				"items": [
+					{"code":"10.03.1","name":"Топливо на складе","parent_code":"10.03","has_children":false,"deleted":false},
+					{"code":"10.03.2","name":"Топливо в баке","parent_code":"10.03","has_children":false,"deleted":false},
+					{"code":"10.3С.1","name":"Топливо на складе СУБСИДИЯ","parent_code":"10.03","has_children":false,"deleted":false},
+					{"code":"10.3С.2","name":"Топливо в баке СУБСИДИЯ","parent_code":"10.03","has_children":false,"deleted":false},
+					{"code":"10.03.3","name":"ГСМ","parent_code":"10.03","has_children":false,"deleted":false},
+					{"code":"10.3С.3","name":"ГСМ СУБСИДИЯ","parent_code":"10.03","has_children":false,"deleted":false}
+				]
+			}`))
+		case "/turnovers":
+			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"rows": [
+					{"period_end":"2026-01-11","organization":"1fc97936-a783-11ed-ba9d-7085c26a3d6b","account":"10.03.1","turnover_dt":1000,"turnover_kt":9999},
+					{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"10.3С.1","turnover_dt":2800.5,"turnover_kt":7777},
+					{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"10.03.3","turnover_dt":1111,"turnover_kt":450.25},
+					{"period_end":"2026-01-11","organization":"dc00bbcc-4f17-11ef-ba7b-00155d06050b","account":"10.3С.3","turnover_dt":2222,"turnover_kt":49.75}
+				]
+			}`))
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := config.BuhConfig{
+		APIURL:   upstream.URL,
+		User:     "u1",
+		Password: "p1",
+		Timeout:  5 * time.Second,
+	}
+	r := newTestRouter(t, cfg, "ROLE_ADMIN")
+
+	payload := `{
+		"dateFrom":"2026-01-06",
+		"dateTo":"2026-01-09",
+		"fuelAccounts":["10.03.1","10.3С.1"],
+		"lubricantsAccounts":["10.03.3","10.3С.3"]
+	}`
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/spa/api/external-api/buh/mechanics-summary", strings.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if lastReq.IncludeChildren || lastReq.GroupBy != "total" || len(lastReq.Organizations) != 7 {
+		t.Fatalf("unexpected turnovers req: %+v", lastReq)
+	}
+
+	var got mechanicsSummaryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(got.Weeks) != 1 {
+		t.Fatalf("weeks = %d, want 1", len(got.Weeks))
+	}
+	w0 := got.Weeks[0]
+	if w0.Fuel.Rows[0].MetricKey != "mechanic_fuel_cost_head_office" || w0.Lubricants.Rows[0].MetricKey != "mechanic_lubricants_cost_head_office" {
+		t.Fatalf("unexpected metric keys: fuel=%s lubricants=%s", w0.Fuel.Rows[0].MetricKey, w0.Lubricants.Rows[0].MetricKey)
+	}
+	if w0.Fuel.GrandTotal != 3800.5 || w0.Lubricants.GrandTotal != 500 {
+		t.Fatalf("unexpected totals: fuel=%v lubricants=%v", w0.Fuel.GrandTotal, w0.Lubricants.GrandTotal)
+	}
 }
