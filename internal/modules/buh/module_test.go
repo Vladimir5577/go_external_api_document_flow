@@ -192,15 +192,14 @@ func TestFinanceSummary(t *testing.T) {
 	}
 	r := newTestRouter(t, cfg, "ROLE_ADMIN")
 
-	t.Run("single week uses group_by=total and aggregates all 5 sections", func(t *testing.T) {
+	t.Run("single week uses group_by=total and aggregates all 4 sections", func(t *testing.T) {
 		payload := `{
 			"dateFrom":"2026-01-06",
 			"dateTo":"2026-01-09",
 			"debitAccounts":["62.01","60.02","62.01"],
 			"creditAccounts":["60.01","62.02"],
 			"salaryAccounts":["70"],
-			"taxesAccounts":["68.01"],
-			"cashAccounts":["51"]
+			"taxesAccounts":["68.01"]
 		}`
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/spa/api/external-api/buh/finance-summary", strings.NewReader(payload)))
@@ -236,8 +235,8 @@ func TestFinanceSummary(t *testing.T) {
 		if w0.Debit.GrandTotal != -234.43 {
 			t.Fatalf("debit grandTotal = %v, want -234.43", w0.Debit.GrandTotal)
 		}
-		if w0.Credit.GrandTotal != 500.5 || w0.Salary.GrandTotal != 300000 || w0.Taxes.GrandTotal != 45000.25 || w0.Cash.GrandTotal != 9999.99 {
-			t.Fatalf("unexpected section grand totals: credit=%v salary=%v taxes=%v cash=%v", w0.Credit.GrandTotal, w0.Salary.GrandTotal, w0.Taxes.GrandTotal, w0.Cash.GrandTotal)
+		if w0.Credit.GrandTotal != 500.5 || w0.Salary.GrandTotal != 300000 || w0.Taxes.GrandTotal != 45000.25 {
+			t.Fatalf("unexpected section grand totals: credit=%v salary=%v taxes=%v", w0.Credit.GrandTotal, w0.Salary.GrandTotal, w0.Taxes.GrandTotal)
 		}
 		if len(w0.Warnings) != 1 || !strings.Contains(w0.Warnings[0], "-1 234,56 руб.") {
 			t.Fatalf("unexpected week warnings: %v", w0.Warnings)
@@ -251,8 +250,7 @@ func TestFinanceSummary(t *testing.T) {
 			"debitAccounts":["62.01"],
 			"creditAccounts":["60.01"],
 			"salaryAccounts":["70"],
-			"taxesAccounts":["68.01"],
-			"cashAccounts":["51"]
+			"taxesAccounts":["68.01"]
 		}`
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/spa/api/external-api/buh/finance-summary", strings.NewReader(payload)))
@@ -288,10 +286,10 @@ func TestFinanceSummary(t *testing.T) {
 		}{
 			{"invalid date", `{"dateFrom":"bad","dateTo":"2026-01-05"}`, "Некорректная начальная дата"},
 			{"reversed range", `{"dateFrom":"2026-01-10","dateTo":"2026-01-05"}`, "Конечная дата не может быть раньше"},
-			{"over 52 weeks", `{"dateFrom":"2025-01-01","dateTo":"2026-02-01","debitAccounts":["62.01"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"],"cashAccounts":["51"]}`, "максимум 52"},
+			{"over 52 weeks", `{"dateFrom":"2025-01-01","dateTo":"2026-02-01","debitAccounts":["62.01"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"]}`, "максимум 52"},
 			{"missing account list", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05"}`, "Укажите список счетов дебиторки"},
-			{"empty account list", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["  "],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"],"cashAccounts":["51"]}`, "Укажите хотя бы один номер счёта дебиторки"},
-			{"unknown account in 1C", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["99.99"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"],"cashAccounts":["51"]}`, "Не найдены счета в плане счетов 1С: 99.99"},
+			{"empty account list", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["  "],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"]}`, "Укажите хотя бы один номер счёта дебиторки"},
+			{"unknown account in 1C", `{"dateFrom":"2026-01-05","dateTo":"2026-01-05","debitAccounts":["99.99"],"creditAccounts":["60.01"],"salaryAccounts":["70"],"taxesAccounts":["68.01"]}`, "Не найдены счета в плане счетов 1С: 99.99"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

@@ -49,7 +49,6 @@ type financeSummaryRequestRaw struct {
 	CreditAccounts json.RawMessage `json:"creditAccounts"`
 	SalaryAccounts json.RawMessage `json:"salaryAccounts"`
 	TaxesAccounts  json.RawMessage `json:"taxesAccounts"`
-	CashAccounts   json.RawMessage `json:"cashAccounts"`
 }
 
 type financeSummaryInput struct {
@@ -61,7 +60,6 @@ type financeSummaryInput struct {
 	creditAccounts []string
 	salaryAccounts []string
 	taxesAccounts  []string
-	cashAccounts   []string
 }
 
 type financeAccountInfo struct {
@@ -99,7 +97,6 @@ type financeWeekSummary struct {
 	Credit       financeSection `json:"credit"`
 	Salary       financeSection `json:"salary"`
 	Taxes        financeSection `json:"taxes"`
-	Cash         financeSection `json:"cash"`
 	Warnings     []string       `json:"warnings"`
 }
 
@@ -110,7 +107,6 @@ type financeSummaryResponse struct {
 	CreditAccounts []financeAccountInfo `json:"creditAccounts"`
 	SalaryAccounts []financeAccountInfo `json:"salaryAccounts"`
 	TaxesAccounts  []financeAccountInfo `json:"taxesAccounts"`
-	CashAccounts   []financeAccountInfo `json:"cashAccounts"`
 	Branches       []financeBranchMeta  `json:"branches"`
 	Weeks          []financeWeekSummary `json:"weeks"`
 	Warnings       []string             `json:"warnings"`
@@ -232,10 +228,6 @@ func parseFinanceSummaryInput(r *http.Request) (*financeSummaryInput, error) {
 	if err != nil {
 		return nil, err
 	}
-	cashAccounts, err := parseAccountList(raw.CashAccounts, "остатков на счетах")
-	if err != nil {
-		return nil, err
-	}
 
 	return &financeSummaryInput{
 		dateFrom:       dateFrom,
@@ -246,7 +238,6 @@ func parseFinanceSummaryInput(r *http.Request) (*financeSummaryInput, error) {
 		creditAccounts: creditAccounts,
 		salaryAccounts: salaryAccounts,
 		taxesAccounts:  taxesAccounts,
-		cashAccounts:   cashAccounts,
 	}, nil
 }
 
@@ -338,7 +329,6 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		input.creditAccounts,
 		input.salaryAccounts,
 		input.taxesAccounts,
-		input.cashAccounts,
 	)
 
 	missingCodes := make([]string, 0)
@@ -414,7 +404,7 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 	}
 
 	// Диапазон с понедельника первой недели по воскресенье последней недели:
-	// - дебиторка (closing_dt), кредиторка (closing_kt) и остатки (closing_dt) берутся строго на воскресенье;
+	// - дебиторка (closing_dt) и кредиторка (closing_kt) берутся строго на воскресенье;
 	// - зарплата и налоги (turnover_kt) суммируются за все 7 дней каждой ISO-недели (Пн–Вс).
 	groupBy := "day"
 	if len(targetWeeks) == 1 {
@@ -437,7 +427,6 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 	creditMatrix := newSectionMatrix(targetWeeks, input.creditAccounts)
 	salaryMatrix := newSectionMatrix(targetWeeks, input.salaryAccounts)
 	taxesMatrix := newSectionMatrix(targetWeeks, input.taxesAccounts)
-	cashMatrix := newSectionMatrix(targetWeeks, input.cashAccounts)
 
 	for _, row := range turnoverRows {
 		periodEnd := strings.TrimSpace(row.PeriodEnd)
@@ -450,7 +439,6 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		if _, isSunday := targetSundays[periodEnd]; isSunday {
 			addToMatrix(debitMatrix, periodEnd, orgKey, code, row.ClosingDt)
 			addToMatrix(creditMatrix, periodEnd, orgKey, code, row.ClosingKt)
-			addToMatrix(cashMatrix, periodEnd, orgKey, code, row.ClosingDt)
 		}
 
 		if weekSunday, ok := dayToSunday[periodEnd]; ok {
@@ -495,19 +483,12 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 			"taxes",
 			"Отрицательный оборот по кредиту (налоги)",
 		)
-		cashSection, cashWarn := buildSection(
-			cashMatrix[sunday],
-			input.cashAccounts,
-			"cash",
-			"Отрицательный остаток на счёте",
-		)
 
-		weekWarnings := make([]string, 0, len(debitWarn)+len(creditWarn)+len(salaryWarn)+len(taxesWarn)+len(cashWarn))
+		weekWarnings := make([]string, 0, len(debitWarn)+len(creditWarn)+len(salaryWarn)+len(taxesWarn))
 		weekWarnings = append(weekWarnings, debitWarn...)
 		weekWarnings = append(weekWarnings, creditWarn...)
 		weekWarnings = append(weekWarnings, salaryWarn...)
 		weekWarnings = append(weekWarnings, taxesWarn...)
-		weekWarnings = append(weekWarnings, cashWarn...)
 
 		weeksPayload = append(weeksPayload, financeWeekSummary{
 			StartDate:    target.startDate,
@@ -519,7 +500,6 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 			Credit:       creditSection,
 			Salary:       salarySection,
 			Taxes:        taxesSection,
-			Cash:         cashSection,
 			Warnings:     weekWarnings,
 		})
 	}
@@ -531,7 +511,6 @@ func (m *Module) calculateFinanceSummary(ctx context.Context, input *financeSumm
 		CreditAccounts: mapAccountInfo(input.creditAccounts, catalogMeta),
 		SalaryAccounts: mapAccountInfo(input.salaryAccounts, catalogMeta),
 		TaxesAccounts:  mapAccountInfo(input.taxesAccounts, catalogMeta),
-		CashAccounts:   mapAccountInfo(input.cashAccounts, catalogMeta),
 		Branches:       branchesMeta,
 		Weeks:          weeksPayload,
 		Warnings:       globalWarnings,
